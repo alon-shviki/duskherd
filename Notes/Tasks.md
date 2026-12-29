@@ -6,9 +6,8 @@ See [[Tech/Architecture]] for who owns what.
 - [x] Frontend: project setup, Blazor UI, canvas JS, input, portal scores
 - [x] Tests: `Duskherd.Tests/` (31 passing)
 - [x] Dockerfile, nginx.conf, CI workflow, CLAUDE.md
-- [x] Portal wiring (branch `feat/duskherd` on game-portal, not merged)
-- [ ] GitHub repo, labels, branch protection, first image push
-- [ ] Merge the portal branch once `ghcr.io/alon-shviki/duskherd-client` exists
+- [x] Portal wiring (merged in game-portal #58)
+- [x] GitHub repo, labels, branch protection, first image push
 - [ ] Human playtest: tuning, real phone, multi-touch
 
 ## Open questions
