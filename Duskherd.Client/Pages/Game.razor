@@ -1,0 +1,341 @@
+@inject IJSRuntime JS
+@inject HttpClient Http
+@using System.Net.Http.Headers
+@using System.Numerics
+
+<main class="game">
+    <header class="hud" aria-label="Run status">
+        @if (_state is State.Playing or State.Paused)
+        {
+            <div class="oil @(_engine.Oil < 25 ? "low" : "")">
+                <span id="oil-label">Oil</span>
+                <div class="bar" role="meter" aria-labelledby="oil-label" aria-valuemin="0" aria-valuemax="@Engine.MaxOil" aria-valuenow="@((int)MathF.Ceiling(_engine.Oil))">
+                    <i style="width:@((int)MathF.Ceiling(_engine.Oil * 100 / Engine.MaxOil))%"></i>
+                </div>
+            </div>
+            <span>Score <b>@_engine.Score.ToString("N0")</b></span>
+            <span aria-live="polite">Night <b>@_engine.Night</b></span>
+            <span class="streak">@(_engine.Streak > 0 ? $"Harvest x{_engine.Streak}" : "")</span>
+            <button class="pause" aria-label="Pause" @onclick="Pause">II</button>
+        }
+    </header>
+
+    <div class="stage">
+        <canvas id="view" role="img" aria-label="Night meadow: your lantern, moths, bats, webs and the moonflower"></canvas>
+    </div>
+
+    @if (_state == State.Playing)
+    {
+        <button class="act shutter" data-act="shutter">Shutter<small>hold · Shift</small></button>
+        <button class="act flare @(_engine.FlareCooldown > 0 || _engine.Oil <= 4 ? "spent" : "")" data-act="flare">Flare<small>4 oil · Space</small></button>
+    }
+
+    @if (_state != State.Playing && _ready)
+    {
+        <div class="screen">
+            <section class="panel @(_state == State.Leaderboard ? "wide" : "")">
+                @switch (_state)
+                {
+                    case State.Menu:
+                        <h1 class="title">Duskherd</h1>
+                        <p class="lead">Gather the stray moths in your light and lead them to the moonflower. The bigger the flock, the richer the harvest.</p>
+                        <button class="primary" data-focus @onclick="Start">Light the lantern</button>
+                        <button @onclick="ShowLeaderboard">Leaderboard</button>
+                        <dl class="keys">
+                            <dt>Move</dt><dd>WASD, arrows, or press and drag</dd>
+                            <dt>Flare</dt><dd>Space: scares bats, tears moths free of webs</dd>
+                            <dt>Shutter</dt><dd>Hold Shift: hide from bats, save oil</dd>
+                            <dt>Pause</dt><dd>P or Esc</dd>
+                        </dl>
+                        <p class="foot">
+                            @if (_best > 0)
+                            {
+                                <span>Best <b>@_best.ToString("N0")</b></span>
+                            }
+                            <span>@(_user != null ? $"Signed in as {_user}" : "Sign in at the portal to save scores")</span>
+                        </p>
+                        break;
+
+                    case State.Paused:
+                        <h1 tabindex="-1" data-focus>Paused</h1>
+                        <button class="primary" @onclick="Resume">Resume</button>
+                        <button @onclick="Start">Restart</button>
+                        <button @onclick="ToMenu">Main menu</button>
+                        break;
+
+                    case State.Over:
+                        <h1 tabindex="-1" data-focus>The lantern is out</h1>
+                        <p class="total">
+                            <b>@_engine.Score.ToString("N0")</b>
+                            <span>@(_newBest ? "New best" : $"Best {_best:N0}")</span>
+                        </p>
+                        <p class="lead">@_engine.Delivered moths delivered · night @_engine.Night</p>
+                        <p role="status">@_saveStatus</p>
+                        @if (_personalBest is { Count: > 0 })
+                        {
+                            <table>
+                                <caption>Your best runs</caption>
+                                <tbody>
+                                    @foreach (var run in _personalBest)
+                                    {
+                                        <tr><td>@run.Value.ToString("N0")</td><td>@run.Kills moths</td><td>Night @run.Level</td><td>@run.PlayedAt.ToLocalTime().ToString("MMM d")</td></tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                        <button class="primary" @onclick="Start">Play again</button>
+                        <button @onclick="ShowLeaderboard">Leaderboard</button>
+                        <button @onclick="ToMenu">Main menu</button>
+                        break;
+
+                    case State.Leaderboard:
+                        <h1 tabindex="-1">Leaderboard</h1>
+                        <div class="scroll" tabindex="0" aria-label="Top scores">
+                            @if (_loading)
+                            {
+                                <p role="status">Loading scores…</p>
+                            }
+                            else if (_leaderboard == null)
+                            {
+                                <p role="alert">Could not reach the portal, so there are no scores to show.</p>
+                                <button @onclick="LoadLeaderboard">Try again</button>
+                            }
+                            else if (_leaderboard.Count == 0)
+                            {
+                                <p>No scores yet. Finish a run while signed in to take first place.</p>
+                            }
+                            else
+                            {
+                                <table>
+                                    <thead><tr><th>#</th><th>Player</th><th>Score</th><th>Moths</th><th>Night</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var (e, i) in _leaderboard.Select((e, i) => (e, i)))
+                                        {
+                                            <tr class="@(e.Username == _user ? "self" : "")">
+                                                <td>@(i + 1)</td>
+                                                <td>@e.Username@(e.Username == _user ? " (you)" : "")</td>
+                                                <td>@e.Value.ToString("N0")</td>
+                                                <td>@e.Kills</td>
+                                                <td>@e.Level</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                        </div>
+                        <button class="primary" data-focus @onclick="CloseLeaderboard">Back</button>
+                        break;
+                }
+            </section>
+        </div>
+    }
+</main>
+
+@code {
+    public record LeaderboardEntry(string Username, int Value, int Kills, int Level, DateTime PlayedAt);
+
+    private enum State { Menu, Playing, Paused, Over, Leaderboard }
+
+    private const float MaxStep = 0.05f; // the engine's dt limit
+
+    private State _state = State.Menu;
+    private State _returnTo = State.Menu; // where Back leads from the leaderboard
+    private Engine _engine = NewEngine();
+    private bool _ready, _newBest, _loading;
+    private int _best;
+    private string? _token, _user;
+    private string _saveStatus = "";
+    private List<LeaderboardEntry>? _leaderboard, _personalBest;
+    private double _last = -1;
+    private object? _hudKey;
+
+    private IJSInProcessRuntime Js => (IJSInProcessRuntime)JS;
+
+    private static Engine NewEngine() => new(Random.Shared.Next());
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        int.TryParse(Js.Invoke<string?>("localStorage.getItem", "dh_highscore"), out _best);
+        _token = Js.Invoke<string?>("localStorage.getItem", "jwt");
+        _user = Username(_token);
+        if (_user == null) _token = null; // malformed token = guest
+        // the page lives as long as the app, so this reference is never disposed
+        await JS.InvokeVoidAsync("gameInterop.start", DotNetObjectReference.Create(this));
+        _ready = true;
+        StateHasChanged();
+        Js.InvokeVoid("gameInterop.focusScreen");
+    }
+
+    /// <summary>input: moveX, moveY, hasTarget, targetX, targetY, flare, shutter, pauseKey, lostFocus.</summary>
+    [JSInvokable]
+    public void Tick(double timestamp, float[] input)
+    {
+        var dt = _last < 0 ? 0 : Math.Min((float)((timestamp - _last) / 1000), MaxStep);
+        _last = timestamp;
+        var pauseKey = input[7] != 0;
+
+        switch (_state)
+        {
+            case State.Playing:
+                if (pauseKey || input[8] != 0) { Pause(); return; }
+                _engine.Step(dt, new InputState(
+                    new Vector2(input[0], input[1]),
+                    input[2] != 0 ? new Vector2(input[3], input[4]) : null,
+                    input[5] != 0,
+                    input[6] != 0));
+                Present();
+                if (_engine.IsOver) EndRun();
+                else RefreshHud();
+                break;
+
+            case State.Paused:
+                if (pauseKey) Resume();
+                break;
+
+            case State.Leaderboard:
+                if (pauseKey) CloseLeaderboard();
+                else if (_returnTo == State.Menu) Backdrop(dt);
+                break;
+
+            case State.Menu:
+                Backdrop(dt);
+                break;
+        }
+    }
+
+    // the meadow lives on behind the menu; its lantern never runs dry
+    private void Backdrop(float dt)
+    {
+        _engine.Oil = Engine.MaxOil;
+        _engine.Step(dt, default);
+        Present();
+    }
+
+    // one flat array per frame: header, then moths, bats, webs, events (layout mirrored in gameInterop.draw)
+    private void Present()
+    {
+        var f = new List<float>(400)
+        {
+            _engine.Lantern.X, _engine.Lantern.Y, _engine.Light, _engine.Oil,
+            _engine.Flower.X, _engine.Flower.Y,
+            _engine.Moths.Count, _engine.Bats.Count, _engine.Webs.Count, _engine.Events.Count,
+        };
+        foreach (var m in _engine.Moths) f.AddRange([m.Pos.X, m.Pos.Y, m.Vel.X, m.Vel.Y, m.Webbed ? 2 : m.Lit ? 1 : 0]);
+        foreach (var b in _engine.Bats) f.AddRange([b.Pos.X, b.Pos.Y, b.Vel.X, b.Flee > 0 ? 1 : 0]);
+        foreach (var w in _engine.Webs) f.AddRange([w.Pos.X, w.Pos.Y, w.Radius]);
+        foreach (var e in _engine.Events) f.AddRange([(int)e.Type, e.Pos.X, e.Pos.Y, e.Amount]);
+        Js.InvokeVoid("gameInterop.draw", f);
+    }
+
+    private void RefreshHud()
+    {
+        var key = ((int)MathF.Ceiling(_engine.Oil), _engine.Score, _engine.Night, _engine.Streak, _engine.FlareCooldown > 0);
+        if (key.Equals(_hudKey)) return;
+        _hudKey = key;
+        StateHasChanged();
+    }
+
+    private void SetState(State state)
+    {
+        _state = state;
+        _hudKey = null;
+        Js.InvokeVoid("gameInterop.setPlaying", state == State.Playing);
+        StateHasChanged();
+        Js.InvokeVoid("gameInterop.focusScreen");
+    }
+
+    private void Start()
+    {
+        _engine = NewEngine();
+        _personalBest = null;
+        Js.InvokeVoid("gameInterop.reset");
+        SetState(State.Playing);
+    }
+
+    private void Pause() => SetState(State.Paused);
+    private void Resume() => SetState(State.Playing);
+
+    private void ToMenu()
+    {
+        _engine = NewEngine();
+        Js.InvokeVoid("gameInterop.reset");
+        SetState(State.Menu);
+    }
+
+    private void EndRun()
+    {
+        _newBest = _engine.Score > _best;
+        if (_newBest)
+        {
+            _best = _engine.Score;
+            Js.InvokeVoid("localStorage.setItem", "dh_highscore", _best.ToString());
+        }
+        _saveStatus = _token == null ? "Playing as a guest. Sign in at the portal to save scores." : "Saving score…";
+        SetState(State.Over);
+        if (_token != null) _ = SubmitAsync(_engine); // runs once: only the Playing state reaches here
+    }
+
+    // ── portal: scores + leaderboard (the portal auth server owns both) ──
+
+    private async Task SubmitAsync(Engine run)
+    {
+        var saved = false;
+        List<LeaderboardEntry>? mine = null;
+        try
+        {
+            using var post = await Send(HttpMethod.Post, "api/scores",
+                JsonContent.Create(new { Value = run.Score, Kills = run.Delivered, Level = run.Night }));
+            saved = post.IsSuccessStatusCode;
+            using var get = await Send(HttpMethod.Get, "api/scores/me");
+            if (get.IsSuccessStatusCode) mine = await get.Content.ReadFromJsonAsync<List<LeaderboardEntry>>();
+        }
+        catch { /* a portal outage must never crash the game; the status line reports a failed save */ }
+        if (run != _engine) return; // the player already moved on
+        _saveStatus = saved ? "Score saved to the portal." : "Could not save the score. Sign in again at the portal before the next run.";
+        _personalBest = mine;
+        StateHasChanged();
+    }
+
+    private Task<HttpResponseMessage> Send(HttpMethod method, string url, HttpContent? body = null)
+    {
+        var request = new HttpRequestMessage(method, url) { Content = body };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        return Http.SendAsync(request);
+    }
+
+    private async Task ShowLeaderboard()
+    {
+        _returnTo = _state;
+        _loading = true;
+        SetState(State.Leaderboard);
+        await LoadLeaderboard();
+    }
+
+    private void CloseLeaderboard() => SetState(_returnTo);
+
+    private async Task LoadLeaderboard()
+    {
+        _loading = true;
+        _leaderboard = null;
+        StateHasChanged();
+        try { _leaderboard = await Http.GetFromJsonAsync<List<LeaderboardEntry>>("api/leaderboard"); }
+        catch { /* shown as "could not reach the portal" */ }
+        _loading = false;
+        StateHasChanged();
+    }
+
+    private static string? Username(string? token)
+    {
+        var parts = token?.Split('.');
+        if (parts is not { Length: >= 2 }) return null;
+        try
+        {
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            payload += new string('=', (4 - payload.Length % 4) % 4);
+            using var doc = System.Text.Json.JsonDocument.Parse(Convert.FromBase64String(payload));
+            return doc.RootElement.TryGetProperty("unique_name", out var v) ? v.GetString() : null;
+        }
+        catch { return null; }
+    }
+}
